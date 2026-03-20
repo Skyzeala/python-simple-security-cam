@@ -12,7 +12,7 @@ import os
 FAST_MOTION_THRESHOLD = 1400        # motion sensitivity for fast movement (lower = more sensitive)
 SLOW_MOTION_THRESHOLD = 1800        # motion sensitivity for slower movement
 SIGNIFICANT_MOTION_THRESHOLD = 3000 # trigger an extra alert if motion is significant
-PRE_MOTION_TIME = 10                 # seconds to save in a rolling fashion
+PRE_MOTION_TIME = 10                # seconds to save in a rolling fashion
 POST_MOTION_TIME = 20               # seconds to keep recording after motion stops
 FPS = 30.0
 
@@ -23,12 +23,11 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
     total, used, free = shutil.disk_usage(folder)
 
     free_gb = free / (1024 ** 3)
-    used_gb = used / (1024 ** 3)
 
     if free_gb >= min_free_gb and used_gb <= max_used_gb:
         return
 
-    print("Low disk space. Cleaning up old files...")
+    print("Reached maximum storage. Cleaning up old files...")
 
     # Get all mp4 files sorted by oldest first
     files = [
@@ -36,6 +35,8 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
         for f in os.listdir(folder)
         if f.endswith(".mp4")
     ]
+    total_recordings_bytes = sum(os.path.getsize(f) for f in files)
+    used_gb = total_recordings_bytes / (1024 ** 3)
 
     files.sort(key=os.path.getmtime)
 
@@ -48,7 +49,8 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
 
         total, used, free = shutil.disk_usage(folder)
         free_gb = free / (1024 ** 3)
-        used_gb = used / (1024 ** 3)
+        total_recordings_bytes = sum(os.path.getsize(f) for f in files)
+        used_gb = total_recordings_bytes / (1024 ** 3)
 
 
 
@@ -56,7 +58,8 @@ print("Started program", datetime.now().strftime("%Y%m%d_%H%M%S"))
 
 print("Initialization may take a few minutes...")
 
-#using an external webcam, so we use 1 for the video capture device
+# The integer should correspond to the camera you want to use, 
+# 0 represents the first camera the system can find, 1 the second, etc
 cap = cv2.VideoCapture(0)
 
 if not cap.isOpened():
@@ -141,7 +144,7 @@ while True:
                 motion_detected = True
                 if not recording:
                     print("Detected slow motion")
-                if cv2.contourArea(contour) > SIGNIFICANT_MOTION_THRESHOLD:
+                if significant == False and cv2.contourArea(contour) > SIGNIFICANT_MOTION_THRESHOLD:
                     print("DETECTED SIGNIFICANT MOTION")
                     significant = True
                 break
