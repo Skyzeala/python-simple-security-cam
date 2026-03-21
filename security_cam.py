@@ -24,11 +24,6 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
 
     free_gb = free / (1024 ** 3)
 
-    if free_gb >= min_free_gb and used_gb <= max_used_gb:
-        return
-
-    print("Reached maximum storage. Cleaning up old files...")
-
     # Get all mp4 files sorted by oldest first
     files = [
         os.path.join(folder, f)
@@ -38,8 +33,12 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
     total_recordings_bytes = sum(os.path.getsize(f) for f in files)
     used_gb = total_recordings_bytes / (1024 ** 3)
 
+    if free_gb >= min_free_gb and used_gb <= max_used_gb:
+        return
+
     files.sort(key=os.path.getmtime)
 
+    print("Reached maximum storage. Cleaning up old files...")
     for file in files:
         if free_gb >= min_free_gb and used_gb <= max_used_gb:
             break
