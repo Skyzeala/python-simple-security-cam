@@ -12,8 +12,8 @@ import os
 FAST_MOTION_THRESHOLD = 1400        # motion sensitivity for fast movement (lower = more sensitive)
 SLOW_MOTION_THRESHOLD = 1800        # motion sensitivity for slower movement
 SIGNIFICANT_MOTION_THRESHOLD = 3000 # trigger an extra alert if motion is significant
-PRE_MOTION_TIME = 10                # seconds to save in a rolling fashion
-POST_MOTION_TIME = 20               # seconds to keep recording after motion stops
+PRE_MOTION_TIME = 5                 # seconds to save in a rolling fashion
+POST_MOTION_TIME = 10               # seconds to keep recording after motion stops
 FPS = 30.0
 
 
@@ -45,6 +45,13 @@ def cleanup_old_files(min_free_gb=2, max_used_gb=5):
 
         print("Deleting:", file)
         os.remove(file)
+        time.sleep(1) #wait for file to be fully deleted
+
+        files = [
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if f.endswith(".mp4")
+        ]
 
         total, used, free = shutil.disk_usage(folder)
         free_gb = free / (1024 ** 3)
