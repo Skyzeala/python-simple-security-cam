@@ -9,12 +9,24 @@ import shutil
 import os
 
 # Settings
+CALIBRATION_MODE = True             # a mode to aid in calibrating the other settings
+
 FAST_MOTION_THRESHOLD = 1400        # motion sensitivity for fast movement (lower = more sensitive)
 SLOW_MOTION_THRESHOLD = 1800        # motion sensitivity for slower movement
 SIGNIFICANT_MOTION_THRESHOLD = 3000 # trigger an extra alert if motion is significant
+
+DARK_CUTOFF = 30                    # any dark less than this will be perceived as this
+BLUR_KERNEL = 21                    # kernel size for gaussian blur
+
+RIGHT_DET_CROP = 200                # crop detection area 
+LEFT_DET_CROP = 100                 # crop detection area
+TOP_DET_CROP = 100                  # crop detection area
+BOT_DET_CROP = 0                    # crop detection area
+
+MAX_RECORDING_TIME = 30*60          # Max recording time in seconds
 PRE_MOTION_TIME = 5                 # seconds to save in a rolling fashion
 POST_MOTION_TIME = 10               # seconds to keep recording after motion stops
-FPS = 30.0
+FPS = 27.0
 
 
 
@@ -77,14 +89,19 @@ ret, frame = cap.read()
 if not ret or frame is None:
     raise RuntimeError("Could not read frame from camera")
 
-time.sleep(5) # ignore the first few seconds of frame data
+time.sleep(5) # let the camera adjust
+
+height, width = frame.shape[:2]
+print("Video dimensions:", width, "x", height)
 
 recording = False
+recording_start_time = 0
 significant = False
 last_motion_time = 0
 video_writer = None
 
 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+
 
 # Create a buffer to store rolling frames
 buffer_size = int(PRE_MOTION_TIME * FPS)
@@ -92,86 +109,108 @@ frame_buffer = deque(maxlen=buffer_size)
 
 # Get frame size
 ret, frame = cap.read()
-height, width = frame.shape[:2]
 
-prev_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+roi = frame[TOP_DET_CROP:height-BOT_DET_CROP, LEFT_DET_CROP:width-RIGHT_DET_CROP]
+prev_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+prev_gray = np.clip(prev_gray, DARK_CUTOFF, 230)
 prev_gray = cv2.equalizeHist(prev_gray)
-prev_gray = cv2.GaussianBlur(prev_gray, (21, 21), 0)
+prev_gray = cv2.GaussianBlur(prev_gray, (BLUR_KERNEL, BLUR_KERNEL), 0)
 
 older_gray = prev_gray
 
 print("Initialized, waiting for motion...")
 
 while True:
+    motion_detected = False
     ret, frame = cap.read()
 
     if not ret or frame is None:
-        print("Failed to read a camera frame, trying again in 1 minute")
-        time.sleep(60)
+        print("Camera disconnected. Reconnecting...")
+        if recording:
+            print("Stopping recording due to disconnect")
+            video_writer.release()
+            recording = False
+
+        cap.release()
+        time.sleep(10)
+
+        cap = cv2.VideoCapture(0)
         continue
 
     #save to buffer
     frame_buffer.append(frame.copy())
 
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    roi = frame[TOP_DET_CROP:height-BOT_DET_CROP, LEFT_DET_CROP:width-RIGHT_DET_CROP]
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    gray = np.clip(gray, DARK_CUTOFF, 240)
+    avg_brightness = np.mean(gray)
     gray = cv2.equalizeHist(gray)
-    gray = cv2.GaussianBlur(gray, (21, 21), 0)
+    gray = cv2.GaussianBlur(gray, (BLUR_KERNEL, BLUR_KERNEL), 0)
 
-    frame_buffer_size = len(frame_buffer)
-    older_gray = cv2.cvtColor(frame_buffer[0], cv2.COLOR_BGR2GRAY)
+    if len(frame_buffer) > 0:
+        older_frame = frame_buffer[0]
+    else:
+        older_frame = frame
+    older_roi = older_frame[TOP_DET_CROP:height-BOT_DET_CROP, LEFT_DET_CROP:width-RIGHT_DET_CROP]
+    older_gray = cv2.cvtColor(older_roi, cv2.COLOR_BGR2GRAY)
+    older_gray = np.clip(older_gray, DARK_CUTOFF, 240)
     older_gray = cv2.equalizeHist(older_gray)
-    older_gray = cv2.GaussianBlur(older_gray, (21, 21), 0)
+    older_gray = cv2.GaussianBlur(older_gray, (BLUR_KERNEL, BLUR_KERNEL), 0)
 
-    # Frame difference
-    frame_diff = cv2.absdiff(prev_gray, gray)
-    thresh = cv2.threshold(frame_diff, 25, 255, cv2.THRESH_BINARY)[1]
+    if avg_brightness > 10:
+        # Frame difference
+        frame_diff = cv2.absdiff(prev_gray, gray)
+        thresh = cv2.threshold(frame_diff, DARK_CUTOFF, 255, cv2.THRESH_BINARY)[1]
+        if CALIBRATION_MODE:
+            cv2.imshow("diff", frame_diff)
+            cv2.imshow("thresh", thresh)
+            print()
+            print("max diff:", np.max(frame_diff))
+            print("avg diff:", np.mean(frame_diff))
 
-    older_frame_diff = cv2.absdiff(older_gray, gray)
-    older_thresh = cv2.threshold(older_frame_diff, 25, 255, cv2.THRESH_BINARY)[1]
+        older_frame_diff = cv2.absdiff(older_gray, gray)
+        older_thresh = cv2.threshold(older_frame_diff, DARK_CUTOFF, 255, cv2.THRESH_BINARY)[1]
 
-    # Find contours
-    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    older_contours, _ = cv2.findContours(older_thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        # Find contours
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        older_contours, _ = cv2.findContours(older_thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    motion_detected = False
-
-    for contour in contours:
-        if cv2.contourArea(contour) > FAST_MOTION_THRESHOLD:
-            motion_detected = True
-            if not recording:
-                print("Detected fast motion")
-            if significant == False and cv2.contourArea(contour) > SIGNIFICANT_MOTION_THRESHOLD:
-                print("DETECTED SIGNIFICANT MOTION")
-                significant = True
-            break
-    if motion_detected == False: #if no fast motion detected, check slower movement
-        for contour in older_contours:
-            if cv2.contourArea(contour) > SLOW_MOTION_THRESHOLD:
+        for contour in contours:
+            if cv2.contourArea(contour) > FAST_MOTION_THRESHOLD:
                 motion_detected = True
                 if not recording:
-                    print("Detected slow motion")
+                    print("Detected fast motion")
                 if significant == False and cv2.contourArea(contour) > SIGNIFICANT_MOTION_THRESHOLD:
                     print("DETECTED SIGNIFICANT MOTION")
                     significant = True
                 break
+        if motion_detected == False: #if no fast motion detected, check slower movement
+            for contour in older_contours:
+                if cv2.contourArea(contour) > SLOW_MOTION_THRESHOLD:
+                    motion_detected = True
+                    if not recording:
+                        print("Detected slow motion")
+                    if significant == False and cv2.contourArea(contour) > SIGNIFICANT_MOTION_THRESHOLD:
+                        print("DETECTED SIGNIFICANT MOTION")
+                        significant = True
+                    break
 
-    if motion_detected:
-        last_motion_time = time.time()
+        if motion_detected:
+            last_motion_time = time.time()
 
-        if not recording:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"motion_{timestamp}.mp4"
+            if not recording:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                filename = f"motion_{timestamp}.mp4"
 
-            video_writer = cv2.VideoWriter(
-                filename, fourcc, FPS, (width, height)
-            )
+                video_writer = cv2.VideoWriter(filename, fourcc, FPS, (width, height))
 
-            recording = True
-            print(f"Recording started: {filename}")
+                recording = True
+                recording_start_time = time.time()
+                print(f"Recording started: {filename}")
 
-            # Write buffered frames
-            for buffered_frame in frame_buffer:
-                video_writer.write(buffered_frame)
+                # Write buffered frames
+                for buffered_frame in frame_buffer:
+                    video_writer.write(buffered_frame)
 
     if recording:
         video_writer.write(frame)
@@ -183,6 +222,17 @@ while True:
             significant = False
             cleanup_old_files()
             print("Recording stopped")
+        elif time.time() - recording_start_time >= MAX_RECORDING_TIME:
+            print("Clip too long, splitting...")
+            video_writer.release()
+
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"motion_{timestamp}.mp4"
+
+            video_writer = cv2.VideoWriter(filename, fourcc, FPS, (width, height))
+
+            recording_start_time = time.time()
+            print(f"New recording started: {filename}")
 
     prev_gray = gray
 
